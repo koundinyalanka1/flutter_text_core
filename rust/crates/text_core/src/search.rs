@@ -48,15 +48,17 @@ pub fn find_all(text: &str, query: &str, options: SearchOptions, limit: usize) -
 
 fn visit_matches(text: &str, query: &str, options: SearchOptions, mut visit: impl FnMut(Match) -> bool) {
     if query.is_empty() { return; }
-    if options.case_sensitive {
+    if options.case_sensitive && !options.whole_word {
         for (start, found) in text.match_indices(query) {
             let m = Match { start, end: start + found.len() };
-            if options.whole_word && !at_word_boundaries(text, m) { continue; }
             if !visit(m) { break; }
         }
         return;
     }
-    let needle: Vec<char> = query.chars().map(fold).collect();
+    // A rejected candidate can overlap the next whole word. Only
+    // advance past a complete match once its boundaries are accepted.
+    let normalize = |c| if options.case_sensitive { c } else { fold(c) };
+    let needle: Vec<char> = query.chars().map(normalize).collect();
     let mut prefix = vec![0; needle.len()];
     let mut matched = 0;
     for i in 1..needle.len() {
@@ -68,7 +70,7 @@ fn visit_matches(text: &str, query: &str, options: SearchOptions, mut visit: imp
     matched = 0;
     for (i, (byte, c)) in text.char_indices().enumerate() {
         starts[i % needle.len()] = byte;
-        let folded = fold(c);
+        let folded = normalize(c);
         while matched > 0 && folded != needle[matched] { matched = prefix[matched - 1]; }
         if folded == needle[matched] { matched += 1; }
         if matched != needle.len() { continue; }
@@ -159,6 +161,15 @@ mod tests {
         assert_eq!(spans(text, "total", exact), ["total", "total"]);
         assert_eq!(spans(text, "ünïcode", any), ["Ünïcode", "ÜNÏCODE"]);
         assert!(find_all(text, "", any, 10).is_empty());
+    }
+
+    #[test]
+    fn rejected_partial_match_does_not_hide_a_whole_word() {
+        for case_sensitive in [true, false] {
+            let opts = SearchOptions { case_sensitive, whole_word: true };
+            assert_eq!(find_all("ba-a-a", "a-a", opts, 10), [Match { start: 3, end: 6 }]);
+            assert_eq!(replace_all("ba-a-a", "a-a", "X", opts), ("ba-X".into(), 1));
+        }
     }
 
     #[test]
